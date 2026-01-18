@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Trading Performance Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/recharts@2.5.0/dist/Recharts.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-gradient-to-br from-slate-900 to-slate-800 min-h-screen">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useMemo } = React;
+    const { RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, Tooltip, ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, BarChart, Bar, Legend } = Recharts;
+
+    const TradingDashboard = () => {
+      const [tradeData, setTradeData] = useState('');
+      const [initialBalance, setInitialBalance] = useState('');
+      const [showDashboard, setShowDashboard] = useState(false);
+      const [currentMonth, setCurrentMonth] = useState(new Date());
+      const [filterSymbol, setFilterSymbol] = useState('all');
+      const [filterDateRange, setFilterDateRange] = useState('all');
+      const [activeTab, setActiveTab] = useState('overview');
+
+      const changeMonth = (direction) => {
+        const newDate = new Date(currentMonth);
+        newDate.setMonth(newDate.getMonth() + direction);
+        setCurrentMonth(newDate);
+      };
+
+      function parseData(data) {
+        const lines = data.trim().split('\n');
+        const trades = [];
+        
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i].trim();
+          if (!line || line.includes('Closed Transactions') || line.includes('Ticket')) continue;
+          
+          const parts = line.split('\t');
+          if (parts.length >= 13 && parts[2]) {
+            const type = parts[2].toLowerCase().trim();
+            if ((type === 'buy' || type === 'sell') && !parts[10]?.includes('cancelled') && !parts[2].includes('limit') && !parts[2].includes('balance')) {
+              const commission = parseFloat(parts[10]) || 0;
+              const swap = parseFloat(parts[12]) || 0;
+              const profit = parseFloat(parts[13]) || 0;
+              trades.push({
+                openTime: parts[1],
+                closeTime: parts[8],
+                item: parts[4],
+                netProfit: profit + commission + swap
+              });
+            }
+          }
+        }
+        return trades;
+      }
+
+      const trades = useMemo(() => {
+        if (!showDashboard || !tradeData) return [];
+        let allTrades = parseData(tradeData);
+        
+        if (filterSymbol !== 'all') {
+          allTrades = allTrades.filter(t => t.item.toLowerCase() === filterSymbol.toLowerCase());
+        }
+        
+        if (filterDateRange !== 'all') {
+          const now = new Date();
+          const cutoffDate = new Date();
+          
+          if (filterDateRange === '7d') cutoffDate.setDate(now.getDate() - 7);
+          else if (filterDateRange === '30d') cutoffDate.setDate(now.getDate() - 30);
+          else if (filterDateRange === '90d') cutoffDate.setDate(now.getDate() - 90);
+          
+          allTrades = allTrades.filter(t => {
+            const tradeDate = new Date(t.openTime.replace(/\./g, '-'));
+            return tradeDate >= cutoffDate;
+          });
+        }
+        
+        return allTrades;
+      }, [tradeData, showDashboard, filterSymbol, filterDateRange]);
+
+      const metrics = useMemo(() => {
+        if (trades.length === 0 || !initialBalance) return null;
+
+        const startingBalance = parseFloat(initialBalance) || 0;
+        const wins = trades.filter(t => t.netProfit > 0);
+        const losses = trades.filter(t => t.netProfit < 0);
+        
+        const totalProfit = wins.reduce((sum, t) => sum + t.netProfit, 0);
+        const totalLoss = Math.abs(losses.reduce((sum, t) => sum + t.netProfit, 0));
+        const netPL = totalProfit - totalLoss;
+        
+        const avgWin = wins.length > 0 ? totalProfit / wins.length : 0;
+        const avgLoss = losses.length > 0 ? totalLoss / losses.length : 0;
+        
+        const profitFactor = totalLoss > 0 ? totalProfit / totalLoss : 0;
+        const winRate = trades.length > 0 ? (wins.length / trades.length) * 100 : 0;
+        
+        let balance = startingBalance;
+        let peak = startingBalance;
+        let maxDD = 0;
+        const equityCurve = [{ date: 'Start', balance: startingBalance }];
+        
+        trades.forEach((t, idx) => {
+          balance += t.netProfit;
+          if (balance > peak) peak = balance;
+          const dd = peak - balance;
+          if (dd > maxDD) maxDD = dd;
+          equityCurve.push({ date: t.openTime.split(' ')[0], balance: parseFloat(balance.toFixed(2)) });
+        });
+
+        const dailyData = {};
+        trades.forEach(t => {
+          const date = t.openTime.split(' ')[0];
+          if (!dailyData[date]) dailyData[date] = { profit: 0, trades: 0, wins: 0 };
+          dailyData[date].profit += t.netProfit;
+          dailyData[date].trades += 1;
+          if (t.netProfit > 0) dailyData[date].wins += 1;
+        });
+
+        const pairStats = {};
+        trades.forEach(t => {
+          const pair = t.item.toUpperCase();
+          if (!pairStats[pair]) pairStats[pair] = { trades: 0, wins: 0, profit: 0 };
+          pairStats[pair].trades += 1;
+          if (t.netProfit > 0) pairStats[pair].wins += 1;
+          pairStats[pair].profit += t.netProfit;
+        });
+
+        const sortedDays = Object.entries(dailyData).sort((a, b) => b[1].profit - a[1].profit);
+        const bestDays = sortedDays.slice(0, 5);
+        const worstDays = sortedDays.slice(-5).reverse();
+
+        return {
+          totalTrades: trades.length,
+          wins: wins.length,
+          losses: losses.length,
+          winRate,
+          profitFactor,
+          avgWin,
+          avgLoss,
+          netPL,
+          maxDD,
+          startingBalance,
+          dailyData,
+          equityCurve,
+          pairStats,
+          bestDays,
+          worstDays
+        };
+      }, [trades, initialBalance]);
+
+      const getMonthlyCalendar = () => {
+        if (!metrics) return [];
+        
+        const year = currentMonth.getFullYear();
+        const month = currentMonth.getMonth();
+        const firstDay = new Date(year, month, 1);
+        const daysInMonth = new Date(year, month + 1, 0).getDate();
+        const startDay = firstDay.getDay();
+        
+        const calendar = [];
+        let week = new Array(7).fill(null);
+        
+        for (let i = 0; i < startDay; i++) week[i] = null;
+        
+        for (let day = 1; day <= daysInMonth; day++) {
+          const dateStr = `${year}.${String(month + 1).padStart(2, '0')}.${String(day).padStart(2, '0')}`;
+          const dayData = metrics.dailyData[dateStr] || null;
+          week[new Date(year, month, day).getDay()] = { day, data: dayData };
+          
+          if (new Date(year, month, day).getDay() === 6 || day === daysInMonth) {
+            calendar.push([...week]);
+            week = new Array(7).fill(null);
+          }
+        }
+        return calendar;
+      };
+
+      const getMonthlyProfit = () => {
+        if (!metrics) return 0;
+        const year = currentMonth.getFullYear();
+        const month = currentMonth.getMonth();
+        let total = 0;
+        
+        Object.entries(metrics.dailyData).forEach(([date, data]) => {
+          const parts = date.split('.');
+          if (parts.length === 3) {
+            const d = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
+            if (d.getFullYear() === year && d.getMonth() === month) {
+              total += data.profit;
+            }
+          }
+        });
+        return total;
+      };
+
+      const getProfitFactorRating = (pf) => {
+        if (pf >= 3.0) return { text: 'Elite', color: 'text-cyan-400' };
+        if (pf >= 2.5) return { text: 'Professional', color: 'text-emerald-400' };
+        if (pf >= 2.0) return { text: 'Very Good', color: 'text-green-500' };
+        if (pf >= 1.5) return { text: 'Solid', color: 'text-green-400' };
+        return { text: 'Average', color: 'text-lime-400' };
+      };
+
+      const availableSymbols = useMemo(() => {
+        if (!tradeData) return [];
+        const allTrades = parseData(tradeData);
+        const symbols = [...new Set(allTrades.map(t => t.item.toUpperCase()))];
+        return symbols.sort();
+      }, [tradeData]);
+
+      const exportData = () => {
+        if (!metrics) return;
+        
+        const reportData = {
+          generatedAt: new Date().toISOString(),
+          summary: {
+            totalTrades: metrics.totalTrades,
+            wins: metrics.wins,
+            losses: metrics.losses,
+            winRate: metrics.winRate.toFixed(2) + '%',
+            profitFactor: metrics.profitFactor.toFixed(2),
+            netPL: '$' + metrics.netPL.toFixed(2),
+            maxDrawdown: '$' + metrics.maxDD.toFixed(2),
+            avgWin: '$' + metrics.avgWin.toFixed(2),
+            avgLoss: '$' + metrics.avgLoss.toFixed(2)
+          },
+          pairAnalysis: Object.entries(metrics.pairStats).map(([pair, stats]) => ({
+            pair,
+            trades: stats.trades,
+            wins: stats.wins,
+            winRate: ((stats.wins / stats.trades) * 100).toFixed(1) + '%',
+            totalProfit: '$' + stats.profit.toFixed(2)
+          })),
+          bestDays: metrics.bestDays.map(([date, data]) => ({
+            date,
+            profit: '$' + data.profit.toFixed(2),
+            trades: data.trades
+          })),
+          worstDays: metrics.worstDays.map(([date, data]) => ({
+            date,
+            profit: '$' + data.profit.toFixed(2),
+            trades: data.trades
+          })),
+          trades: trades.map(t => ({
+            openTime: t.openTime,
+            closeTime: t.closeTime,
+            symbol: t.item,
+            profit: '$' + t.netProfit.toFixed(2)
+          }))
+        };
+
+        const blob = new Blob([JSON.stringify(reportData, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `trading-analysis-${new Date().toISOString().split('T')[0]}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      };
+
+      if (!showDashboard) {
+        return (
+          <div className="min-h-screen flex items-center justify-center p-6">
+            <div className="max-w-2xl w-full bg-slate-800/50 rounded-2xl border border-slate-700 p-8">
+              <div className="text-center mb-8">
+                <h1 className="text-3xl font-bold text-white mb-2">Trading Dashboard</h1>
+                <p className="text-slate-400">Advanced Performance Analysis</p>
+              </div>
+              
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-slate-300 mb-2">Initial Balance (USD)</label>
+                  <input
+                    type="number"
+                    value={initialBalance}
+                    onChange={(e) => setInitialBalance(e.target.value)}
+                    className="w-full px-4 py-3 bg-slate-900/50 border border-slate-600 rounded-lg text-slate-200"
+                    placeholder="100.00"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-300 mb-2">MT4/MT5 Statement</label>
+                  <textarea
+                    value={tradeData}
+                    onChange={(e) => setTradeData(e.target.value)}
+                    placeholder="Paste your trading statement..."
+                    className="w-full h-64 px-4 py-3 bg-slate-900/50 border border-slate-600 rounded-lg text-slate-200 font-mono text-sm resize-none"
+                  />
+                </div>
+                
+                <button
+                  onClick={() => setShowDashboard(true)}
+                  disabled={!tradeData || !initialBalance}
+                  className="w-full py-4 bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 disabled:opacity-50 text-white font-semibold rounded-lg transition-all"
+                >
+                  Analyze Performance
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      if (!metrics) return <div className="text-white text-center p-8">Loading...</div>;
+
+      const calendar = getMonthlyCalendar();
+      const monthlyProfit = getMonthlyProfit();
+      const rating = getProfitFactorRating(metrics.profitFactor);
+
+      return (
+        <div className="max-w-7xl mx-auto p-4 space-y-4">
+          <div className="flex justify-between items-center">
+            <h1 className="text-3xl font-bold text-white">Trading Dashboard</h1>
+            <div className="flex gap-2">
+              <button onClick={exportData} className="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg flex items-center gap-2 transition-colors">
+                📥 Export Report
+              </button>
+              <button onClick={() => setShowDashboard(false)} className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition-colors">
+                New Analysis
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-slate-800/50 rounded-xl p-4 border border-slate-700">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm text-slate-400 mb-2">Filter by Symbol</label>
+                <select 
+                  value={filterSymbol} 
+                  onChange={(e) => setFilterSymbol(e.target.value)}
+                  className="w-full px-4 py-2 bg-slate-900/50 border border-slate-600 rounded-lg text-slate-200"
+                >
+                  <option value="all">All Symbols ({availableSymbols.length})</option>
+                  {availableSymbols.map(sym => (
+                    <option key={sym} value={sym}>{sym}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm text-slate-400 mb-2">Filter by Date Range</label>
+                <select 
+                  value={filterDateRange} 
+                  onChange={(e) => setFilterDateRange(e.target.value)}
+                  className="w-full px-4 py-2 bg-slate-900/50 border border-slate-600 rounded-lg text-slate-200"
+                >
+                  <option value="all">All Time</option>
+                  <option value="7d">Last 7 Days</option>
+                  <option value="30d">Last 30 Days</option>
+                  <option value="90d">Last 90 Days</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex gap-2 border-b border-slate-700">
+            {['overview', 'performance', 'analysis', 'calendar'].map(tab => (
+              <button
+                key={tab}
+                onClick={() => setActiveTab(tab)}
+                className={`px-6 py-3 font-semibold capitalize transition-colors ${
+                  activeTab === tab 
+                    ? 'text-purple-400 border-b-2 border-purple-400' 
+                    : 'text-slate-400 hover:text-slate-300'
+                }`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+
+          {activeTab === 'overview' && (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                <div className="bg-slate-800/50 rounded-xl p-4 border border-slate-700">
+                  <div className="text-sm text-slate-400 mb-2">Net P&L</div>
+                  <div className={`text-3xl font-bold ${metrics.netPL >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                    ${metrics.netPL.toFixed(2)}
+                  </div>
+                  <div className="text-xs text-slate-500 mt-1">
+                    {((metrics.netPL / metrics.startingBalance) * 100).toFixed(1)}% ROI
+                  </div>
+                </div>
+                <div className="bg-slate-800/50 rounded-xl p-4 border border-slate-700">
+                  <div className="text-sm text-slate-400 mb-2">Win Rate</div>
+                  <div className="text-3xl font-bold text-white">{metrics.winRate.toFixed(0)}%</div>
+                  <div className="text-xs text-slate-500 mt-1">
+                    {metrics.wins}W / {metrics.losses}L
+                  </div>
+                </div>
+                <div className="bg-slate-800/50 rounded-xl p-4 border border-slate-700">
+                  <div className="text-sm text-slate-400 mb-2">Profit Factor</div>
+                  <div className="text-3xl font-bold text-purple-400">{metrics.profitFactor.toFixed(2)}</div>
+                  <div className={`text-xs mt-1 ${rating.color}`}>
+                    {rating.text}
+                  </div>
+                </div>
+                <div className="bg-slate-800/50 rounded-xl p-4 border border-slate-700">
+                  <div className="text-sm text-slate-400 mb-2">Total Trades</div>
+                  <div className="text-3xl font-bold text-blue-400">{metrics.totalTrades}</div>
+                  <div className="text-xs text-slate-500 mt-1">
+                    Avg: ${(metrics.netPL / metrics.totalTrades).toFixed(2)}/trade
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-slate-800/50 rounded-xl p-6 border border-slate-700">
+                <h2 className="text-xl font-bold text-white mb-4">📈 Equity Curve</h2>
+                <ResponsiveContainer width="100%" height={300}>
+                  <LineChart data={metrics.equityCurve}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#475569" />
+                    <XAxis 
+                      dataKey="date" 
+                      stroke="#94a3b8" 
+                      tick={{ fontSize: 11 }}
+                      angle={-45}
+                      textAnchor="end"
+                      height={80}
+                    />
+                    <YAxis stroke="#94a3b8" tick={{ fontSize: 11 }} />
+                    <Tooltip 
+                      contentStyle={{ 
+                        backgroundColor: '#1e293b', 
+                        border: '1px solid #475569', 
+                        borderRadius: '8px' 
+                      }}
+                      formatter={(value) => ['$' + value.toFixed(2), 'Balance']}
+                    />
+                    <Line 
+                      type="monotone" 
+                      dataKey="balance" 
+                      stroke="#8b5cf6" 
+                      strokeWidth={2}
+                      dot={false}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </>
+          )}
+
+          {activeTab === 'performance' && (
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="bg-slate-800/50 rounded-xl p-6 border border-slate-700">
+                  <h2 className="text-xl font-bold text-white mb-4">Performance Radar</h2>
+                  <ResponsiveContainer width="100%" height={300}>
+                    <RadarChart data={[
+                      { metric: 'Win Rate', value: metrics.winRate || 0, actual: `${(metrics.winRate || 0).toFixed(1)}%` },
+                      { metric: 'Profit Factor', value: Math.min((metrics.profitFactor || 0) * 20, 100), actual: (metrics.profitFactor || 0).toFixed(2) },
+                      { metric: 'Avg W/L', value: Math.min(((metrics.avgWin || 0) / (metrics.avgLoss || 1)) * 20, 100), actual: ((metrics.avgWin || 0) / (metrics.avgLoss || 1)).toFixed(2) },
+                      { metric: 'Risk Control', value: Math.max(100 - (((metrics.maxDD || 0) / (metrics.startingBalance || 1)) * 100), 0), actual: `${(100 - (((metrics.maxDD || 0) / (metrics.startingBalance || 1)) * 100)).toFixed(1)}%` }
+                    ]}>
+                      <PolarGrid stroke="#475569" />
+                      <PolarAngleAxis dataKey="metric" tick={{ fill: '#cbd5e1', fontSize: 11 }} />
+                      <PolarRadiusAxis domain={[0, 100]} tick={false} />
+                      <Radar dataKey="value" stroke="#8b5cf6" fill="#8b5cf6" fillOpacity={0.5} />
+                      <Tooltip 
+                        contentStyle={{ backgroundColor: '#1e293b', border: '1px solid #475569', borderRadius: '8px', padding: '8px' }}
+                        formatter={(value, name, props) => [props.payload.actual, props.payload.metric]}
+                      />
+                    </RadarChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="bg-slate-800/50 rounded-xl p-6 border border-slate-700">
+                  <h2 className="text-xl font-bold text-white mb-4">Performance Assessment</h2>
+                  <div className="space-y-3 text-sm">
+                    <div>
+                      <span className="font-bold text-purple-400">Profit Factor {metrics.profitFactor.toFixed(2)}: </span>
+                      <span className={`${rating.color} font-bold`}>{rating.text}</span>
+                      <p className="text-slate-400 text-xs mt-1">
+                        {metrics.profitFactor >= 3.0 ? '🏆 Elite! Top 5% of traders.' : 
+                         metrics.profitFactor >= 2.0 ? '💎 Very strong performance!' : 
+                         metrics.profitFactor >= 1.5 ? '✅ Solid trading edge.' : 
+                         '⚠️ Work on trade selection.'}
+                      </p>
+                    </div>
+
+                    <div>
+                      <span className="font-bold text-blue-400">Win Rate {metrics.winRate.toFixed(1)}%: </span>
+                      <span className={metrics.winRate >= 55 ? 'text-green-400' : 'text-yellow-400'}>
+                        {metrics.winRate >= 60 ? 'Outstanding' : metrics.winRate >= 50 ? 'Good' : 'Average'}
+                      </span>
+                    </div>
+
+                    <div>
+                      <span className="font-bold text-green-400">Avg W/L {((metrics.avgWin || 0) / (metrics.avgLoss || 1)).toFixed(2)}: </span>
+                      <span className="text-slate-300">
+                        {((metrics.avgWin || 0) / (metrics.avgLoss || 1)) >= 2.0 ? 'Excellent ratio!' : 'Good balance'}
+                      </span>
+                    </div>
+
+                    <div>
+                      <span className="font-bold text-red-400">Max DD ${metrics.maxDD.toFixed(2)}: </span>
+                      <span className="text-slate-300">
+                        {(((metrics.maxDD || 0) / (metrics.startingBalance || 1)) * 100) <= 15 ? 'Excellent control!' : 'Manage risk'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="bg-slate-800/50 rounded-xl p-6 border border-slate-700">
+                  <h2 className="text-xl font-bold text-white mb-4">🌟 Best Trading Days</h2>
+                  <div className="space-y-2">
+                    {metrics.bestDays.map(([date, data], idx) => (
+                      <div key={idx} className="flex justify-between items-center p-3 bg-green-500/10 rounded-lg border border-green-500/30">
+                        <div>
+                          <div className="text-slate-300 font-medium">{date}</div>
+                          <div className="text-xs text-slate-500">{data.trades} trades • {((data.wins / data.trades) * 100).toFixed(0)}% WR</div>
+                        </div>
+                        <div className="text-green-400 font-bold text-lg">
+                          +${data.profit.toFixed(2)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-slate-800/50 rounded-xl p-6 border border-slate-700">
+                  <h2 className="text-xl font-bold text-white mb-4">⚠️ Worst Trading Days</h2>
+                  <div className="space-y-2">
+                    {metrics.worstDays.map(([date, data], idx) => (
+                      <div key={idx} className="flex justify-between items-center p-3 bg-red-500/10 rounded-lg border border-red-500/30">
+                        <div>
+                          <div className="text-slate-300 font-medium">{date}</div>
+                          <div className="text-xs text-slate-500">{data.trades} trades • {((data.wins / data.trades) * 100).toFixed(0)}% WR</div>
+                        </div>
+                        <div className="text-red-400 font-bold text-lg">
+                          ${data.profit.toFixed(2)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {activeTab === 'analysis' && (
+            <>
+              <div className="bg-slate-800/50 rounded-xl p-6 border border-slate-700">
+                <h2 className="text-xl font-bold text-white mb-4">📊 Pair Analysis</h2>
+                <ResponsiveContainer width="100%" height={400}>
+                  <BarChart data={Object.entries(metrics.pairStats).map(([pair, stats]) => ({
+                    pair,
+                    profit: stats.profit,
+                    trades: stats.trades,
+                    winRate: (stats.wins / stats.trades) * 100
+                  })).sort((a, b) => b.profit - a.profit)}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#475569" />
+                    <XAxis dataKey="pair" stroke="#94a3b8" tick={{ fontSize: 11 }} />
+                    <YAxis stroke="#94a3b8" tick={{ fontSize: 11 }} />
+                    <Tooltip 
+                      contentStyle={{ 
+                        backgroundColor: '#1e293b', 
+                        border: '1px solid #475569', 
+                        borderRadius: '8px' 
+                      }}
+                      formatter={(value, name) => {
+                        if (name === 'profit') return ['$' + value.toFixed(2), 'Profit'];
+                        if (name === 'winRate') return [value.toFixed(1) + '%', 'Win Rate'];
+                        return [value, name];
+                      }}
+                    />
+                    <Legend />
+                    <Bar dataKey="profit" fill="#8b5cf6" />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="bg-slate-800/50 rounded-xl p-6 border border-slate-700">
+                <h2 className="text-xl font-bold text-white mb-4">Detailed Pair Statistics</h2>
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <thead>
+                      <tr className="border-b border-slate-700">
+                        <th className="text-left p-3 text-slate-400 text-sm">Pair</th>
+                        <th className="text-center p-3 text-slate-400 text-sm">Trades</th>
+                        <th className="text-center p-3 text-slate-400 text-sm">Win Rate</th>
+                        <th className="text-right p-3 text-slate-400 text-sm">Total P&L</th>
+                        <th className="text-right p-3 text-slate-400 text-sm">Avg/Trade</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Object.entries(metrics.pairStats)
+                        .sort((a, b) => b[1].profit - a[1].profit)
+                        .map(([pair, stats]) => (
+                        <tr key={pair} className="border-b border-slate-700/50">
+                          <td className="p-3 text-slate-300 font-medium">{pair}</td>
+                          <td className="p-3 text-slate-300 text-center">{stats.trades}</td>
+                          <td className="p-3 text-slate-300 text-center">
+                            <span className={`${(stats.wins / stats.trades) >= 0.5 ? 'text-green-400' : 'text-yellow-400'}`}>
+                              {((stats.wins / stats.trades) * 100).toFixed(1)}%
+                            </span>
+                          </td>
+                          <td className={`p-3 text-right font-semibold ${stats.profit >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                            {stats.profit >= 0 ? '+' : ''}${stats.profit.toFixed(2)}
+                          </td>
+                          <td className="p-3 text-slate-300 text-right">
+                            ${(stats.profit / stats.trades).toFixed(2)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+
+          {activeTab === 'calendar' && (
+            <>
+              <div className="bg-slate-800/50 rounded-xl p-6 border border-slate-700">
+                <div className="flex justify-between items-center mb-4">
+                  <div className="flex items-center gap-4">
+                    <button onClick={() => changeMonth(-1)} className="p-2 hover:bg-slate-700 rounded text-slate-400 transition-colors">
+                      ←
+                    </button>
+                    <h2 className="text-xl font-bold text-white">
+                      {currentMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+                    </h2>
+                    <button onClick={() => changeMonth(1)} className="p-2 hover:bg-slate-700 rounded text-slate-400 transition-colors">
+                      →
+                    </button>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-sm text-slate-400">Monthly P&L:</div>
+                    <div className={`text-2xl font-bold ${monthlyProfit >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                      {monthlyProfit >= 0 ? '+' : ''}${monthlyProfit.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mb-4 flex gap-4 text-sm">
+                  <div className="flex items-center gap-2">
+                    <div className="w-4 h-4 bg-green-500/20 border border-green-500/40 rounded"></div>
+                    <span className="text-slate-400">Profitable Day</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="w-4 h-4 bg-red-500/20 border border-red-500/40 rounded"></div>
+                    <span className="text-slate-400">Loss Day</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="w-4 h-4 bg-slate-900/30 border border-slate-700 rounded"></div>
+                    <span className="text-slate-400">No Trades</span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-7 gap-2">
+                  {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(day => (
+                    <div key={day} className="text-center text-sm font-semibold text-slate-400 py-2">{day}</div>
+                  ))}
+                  
+                  {calendar.map((week, wIdx) => (
+                    week.map((dayObj, dIdx) => (
+                      <div key={`${wIdx}-${dIdx}`} className={`p-2 rounded-lg border min-h-24 ${
+                        dayObj && dayObj.data 
+                          ? dayObj.data.profit >= 0 
+                            ? 'bg-green-500/20 border-green-500/40 hover:bg-green-500/30' 
+                            : 'bg-red-500/20 border-red-500/40 hover:bg-red-500/30'
+                          : 'bg-slate-900/30 border-slate-700'
+                      } transition-colors cursor-pointer`}>
+                        {dayObj && (
+                          <>
+                            <div className="text-xs text-slate-400 font-semibold">{dayObj.day}</div>
+                            {dayObj.data && (
+                              <div className="text-center mt-2">
+                                <div className={`text-sm font-bold ${dayObj.data.profit >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                                  {dayObj.data.profit >= 0 ? '+' : ''}${Math.abs(dayObj.data.profit || 0).toFixed(0)}
+                                </div>
+                                <div className="text-xs text-slate-500 mt-1">{dayObj.data.trades} trades</div>
+                                <div className="text-xs text-slate-400 font-medium">{((dayObj.data.wins / dayObj.data.trades) * 100).toFixed(0)}% WR</div>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    ))
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-slate-800/50 rounded-xl p-6 border border-slate-700">
+                <h2 className="text-xl font-bold text-white mb-4">Recent Trades (by Open Time)</h2>
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <thead>
+                      <tr className="border-b border-slate-700">
+                        <th className="text-left p-3 text-slate-400 text-sm">Open Date</th>
+                        <th className="text-left p-3 text-slate-400 text-sm">Close Date</th>
+                        <th className="text-left p-3 text-slate-400 text-sm">Symbol</th>
+                        <th className="text-right p-3 text-slate-400 text-sm">P&L</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {trades.slice(-15).reverse().map((t, idx) => (
+                        <tr key={idx} className="border-b border-slate-700/50 hover:bg-slate-700/30 transition-colors">
+                          <td className="p-3 text-slate-300 text-sm">{t.openTime}</td>
+                          <td className="p-3 text-slate-300 text-sm">{t.closeTime}</td>
+                          <td className="p-3 text-slate-300 text-sm font-medium">{t.item.toUpperCase()}</td>
+                          <td className={`p-3 text-sm font-semibold text-right ${t.netProfit >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                            {t.netProfit >= 0 ? '+' : ''}${t.netProfit.toFixed(2)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      );
+    };
+
+    ReactDOM.render(<TradingDashboard />, document.getElementById('root'));
+  </script>
+</body>
+</html>
